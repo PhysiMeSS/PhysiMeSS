@@ -1,78 +1,63 @@
 #include "PhysiMeSS_fibre.h"
 #include "PhysiMeSS_cell.h"
+#include "PhysiMeSS_geometry.h"
 #include <algorithm>
+#include <cmath>
 
-bool isFibre(PhysiCell::Cell* pCell) 
+// agents whose name contains one of these strings are fibres
+static bool isFibreName(const std::string& agentname)
 {
-    const auto agentname = std::string(pCell->type_name);
-    const auto ecm = std::string("ecm");
-    const auto matrix = std::string("matrix");
-    const auto fiber = std::string("fiber");
-    const auto fibre = std::string("fibre");
-    const auto rod = std::string("rod");
+    static const std::vector<std::string> fibre_keywords = {"ecm", "matrix", "fiber", "fibre", "rod"};
 
-    return (agentname.find(ecm) != std::string::npos ||
-        agentname.find(matrix) != std::string::npos ||
-        agentname.find(fiber) != std::string::npos ||
-        agentname.find(fibre) != std::string::npos ||
-        agentname.find(rod) != std::string::npos
-    );
+    for (const auto& keyword : fibre_keywords) {
+        if (agentname.find(keyword) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isFibre(PhysiCell::Cell* pCell)
+{
+    return isFibreName(pCell->type_name);
 }
 
 bool isFibre(PhysiCell::Cell_Definition * cellDef)
 {
-    const auto agentname = std::string(cellDef->name);
-    const auto ecm = std::string("ecm");
-    const auto matrix = std::string("matrix");
-    const auto fiber = std::string("fiber");
-    const auto fibre = std::string("fibre");
-    const auto rod = std::string("rod");
-
-    return (agentname.find(ecm) != std::string::npos ||
-        agentname.find(matrix) != std::string::npos ||
-        agentname.find(fiber) != std::string::npos ||
-        agentname.find(fibre) != std::string::npos ||
-        agentname.find(rod) != std::string::npos
-    );
+    return isFibreName(cellDef->name);
 }
 
 std::vector<PhysiCell::Cell_Definition*>* getFibreCellDefinitions() {
     std::vector<PhysiCell::Cell_Definition*>* result = new std::vector<PhysiCell::Cell_Definition*>();
-    PhysiCell::Cell_Definition* pCD;
-    
-    
+
     for (auto& cd_name: PhysiCell::cell_definitions_by_name) {
         if (isFibre(cd_name.second)) {
             result->push_back(cd_name.second);
         }
     }
-    
+
     return result;
 }
 
-PhysiMeSS_Fibre::PhysiMeSS_Fibre() 
+PhysiMeSS_Fibre::PhysiMeSS_Fibre()
 {
-    // std::cout << "PhysiMeSS_Fibre constructor,";
     fibres_crosslinkers.clear();
-    fibres_crosslink_point.clear();
-    
-    // mLength = PhysiCell::NormalRandom(PhysiCell::parameters.doubles("fibre_length"), PhysiCell::parameters.doubles("length_normdist_sd")) / 2.0;
-    // mRadius = PhysiCell::parameters.doubles("fibre_radius");
-    // std::cout << "mLength = " << mLength;
+    fibres_crosslink_point.assign(3, 0.0);
+    angular_velocity.assign(3, 0.0);
     X_crosslink_count = 0;
     fail_count = 0;
 }
 
 void PhysiMeSS_Fibre::assign_fibre_orientation() 
 { 
-    mLength = PhysiCell::NormalRandom(this->custom_data["fibre_length"], this->custom_data["length_normdist_sd"]) / 2.0;
+    mLength = PhysiCell::NormalRandom(this->custom_data["fibre_length"], this->custom_data["length_normdist_sd"]) / 2.0;//mLength initialization
     mRadius = this->custom_data["fibre_radius"];
     this->assign_orientation();
     if (default_microenvironment_options.simulate_2D) {
         if (this->custom_data["anisotropic_fibres"] > 0.5){
             double theta = PhysiCell::NormalRandom(this->custom_data["fibre_angle"], this->custom_data["angle_normdist_sd"]);
-            this->state.orientation[0] = cos(theta);
-            this->state.orientation[1] = sin(theta);
+            this->state.orientation[0] = std::cos(theta);
+            this->state.orientation[1] = std::sin(theta);
         }
         else{
             this->state.orientation = PhysiCell::UniformOnUnitCircle();
@@ -80,11 +65,34 @@ void PhysiMeSS_Fibre::assign_fibre_orientation()
         this->state.orientation[2] = 0.0;
     }
     else {
-        this->state.orientation = PhysiCell::UniformOnUnitSphere();
+        if (this->custom_data["anisotropic_fibres"] > 0.5) {
+            // theta: angle in the xy plane, phi: angle from the z axis (in the xy plane when it is not defined)
+            static const double half_pi = 1.5707963267948966;
+            double mean_phi = half_pi;
+            const int phi_index = this->custom_data.find_variable_index("fibre_angle_phi");
+            if (phi_index >= 0) {
+                mean_phi = this->custom_data[phi_index];
+            }
+            else {
+                static bool warned = false;
+                if (!warned) {
+                    warned = true;
+                    std::cout << "Warning: custom data fibre_angle_phi is not defined for anisotropic fibres in a 3D simulation"
+                              << " (first found for " << this->type_name << "): using pi/2, fibres in the xy plane." << std::endl;
+                }
+            }
+            double theta = PhysiCell::NormalRandom(this->custom_data["fibre_angle"], this->custom_data["angle_normdist_sd"]);
+            double phi = PhysiCell::NormalRandom(mean_phi, this->custom_data["angle_normdist_sd"]);
+
+            this->state.orientation = PhysiMeSS_Geometry::orientation_from_angles(theta, phi);
+        }
+        else {
+            this->state.orientation = PhysiCell::UniformOnUnitSphere();
+        }
+        
     }
-    //###########################################//
-    //   this bit a hack for PacMan and maze	 //
-    //###########################################//
+    // Fibres of the cell definitions named "fibre_vertical" and "fibre_horizontal" are
+    // along y and x, whatever their angles (used by the maze, hinge and mechanics examples)
     if (this->type_name == "fibre_vertical") {
         this->state.orientation[0] = 0.0;
         this->state.orientation[1] = 1.0;
@@ -95,7 +103,6 @@ void PhysiMeSS_Fibre::assign_fibre_orientation()
         this->state.orientation[1] = 0.0;
         this->state.orientation[2] = 0.0;
     }
-    //###########################################// 
 }
 
 void PhysiMeSS_Fibre::check_out_of_bounds(std::vector<double>& position)
@@ -107,177 +114,196 @@ void PhysiMeSS_Fibre::check_out_of_bounds(std::vector<double>& position)
 	double Xmax = BioFVM::get_default_microenvironment()->mesh.bounding_box[3]; 
 	double Ymax = BioFVM::get_default_microenvironment()->mesh.bounding_box[4]; 
 	double Zmax = BioFVM::get_default_microenvironment()->mesh.bounding_box[5]; 
-	
-	if( default_microenvironment_options.simulate_2D == true )
-	{
-		Zmin = 0.0; 
-		Zmax = 0.0; 
-	}
     
     // start and end points of a fibre are calculated from fibre center
     double xs = position[0] - this->mLength * this->state.orientation[0];
     double xe = position[0] + this->mLength * this->state.orientation[0];
     double ys = position[1] - this->mLength * this->state.orientation[1];
     double ye = position[1] + this->mLength * this->state.orientation[1];
-    double zs = 0.0;
-    double ze = 0.0;
-    if (default_microenvironment_options.simulate_2D) {
-        /*std::cout << " fibre endpoints in 2D are " << xs << " " << ys <<
-                        " and " << xe << " " << ye << std::endl; */
-    }
-    else if (!default_microenvironment_options.simulate_2D) {
-        zs = position[2] - this->mLength * this->state.orientation[2];
-        ze = position[2] + this->mLength * this->state.orientation[2];
-        /*std::cout << " fibre endpoints in 3D are " << xs << " " << ys << " " << zs <<
-                        " and " << xe << " " << ye << " " << ze << std::endl; */
-    }
-
+    double zs = position[2] - this->mLength * this->state.orientation[2];
+    double ze = position[2] + this->mLength * this->state.orientation[2];
+   
     /* check whether a fibre end point leaves the domain and if so initialise fibre again
                 assume user placed the centre of fibre within the domain so reinitialise orientation,
                 break after 10 failures
-                It needs re-writing at some stage to handle the 3D case properly */
-
+     */
+    
+    if (default_microenvironment_options.simulate_2D) {
+        zs = 0;
+        ze = 0;
+    }
+    // Anisotropic fibres have similar orientation, therefore if one of the endpoint is out of bound, no fibres will be set at this position
     if (this->custom_data["anisotropic_fibres"]) {
         if (xs < Xmin || xe > Xmax || xe < Xmin || xs > Xmax ||
-            ys < Ymin || ye > Ymax || ye < Ymin || ys > Ymax) {
+            ys < Ymin || ye > Ymax || ye < Ymin || ys > Ymax ||
+            zs < Zmin || ze > Zmax || ze < Zmin || zs > Zmax ) {
             fail_count = 10;
         }
+        
     }
+    //Otherwise, if fibre orientation is not constrained an other random orientation is set if out of bound
     else{
-        if (default_microenvironment_options.simulate_2D) {
-            while (fail_count < 10) {
-                if (xs < Xmin || xe > Xmax || xe < Xmin || xs > Xmax ||
-                    ys < Ymin || ye > Ymax || ye < Ymin || ys > Ymax) {
+        while (fail_count < 10) {
+            if (xs < Xmin || xe > Xmax || xe < Xmin || xs > Xmax ||
+                ys < Ymin || ye > Ymax || ye < Ymin || ys > Ymax ||
+                zs < Zmin || ze > Zmax || ze < Zmin || zs > Zmax ) {
                     fail_count++;
-                    this->state.orientation = PhysiCell::UniformOnUnitCircle();
-                    xs = position[0] - mLength * this->state.orientation[0];
-                    xe = position[0] + mLength * this->state.orientation[0];
-                    ys = position[1] - mLength * this->state.orientation[1];
-                    ye = position[1] + mLength * this->state.orientation[1];
-                }
-                else {
-                    break;
-                }
-            }
-        }
 
-        if (!default_microenvironment_options.simulate_2D) {
-            while (fail_count < 10) {
-                if (xs < Xmin || xe > Xmax || xe < Xmin || xs > Xmax ||
-                    ys < Ymin || ye > Ymax || ye < Ymin || ys > Ymax ||
-                    zs < Zmin || ze > Zmax || ze < Xmin || zs > Xmax) {
-                    fail_count++;
                     this->state.orientation = PhysiCell::UniformOnUnitSphere();
+                    
                     xs = position[0] - mLength * this->state.orientation[0];
                     xe = position[0] + mLength * this->state.orientation[0];
                     ys = position[1] - mLength * this->state.orientation[1];
                     ye = position[1] + mLength * this->state.orientation[1];
                     zs = position[2] - mLength * this->state.orientation[2];
                     ze = position[2] + mLength * this->state.orientation[2];
-                }
-                else {
-                    break;
-                }
+
+                    if (default_microenvironment_options.simulate_2D) {
+                        this->state.orientation[2] = 0;
+                        zs = 0;
+                        ze = 0;
+                        
+                    }
+            }
+            else {
+                break;
             }
         }
     }
 }
 
+/*
+    Effect of a cell in contact with this fibre. Fibres with two or more
+    crosslinks do not move.
 
-void PhysiMeSS_Fibre::add_potentials_from_cell(PhysiMeSS_Cell* cell) 
+    The cell acts on the fibre at the point of the fibre axis nearest to it,
+    in two ways:
+    - contact: the repulsion of PhysiCell, which pushes the fibre away from
+      the cell (PhysiMeSS_Geometry::contact_velocity);
+    - traction: a migrating cell drags the fibres it adheres to, with its
+      motility vector multiplied by its custom data fibre_sticky (the
+      adhesion of the cell to fibres).
+
+    Translation (cell custom data fibre_pushing): the contact is added to the
+    velocity of the fibre. Only free fibres, or pairs of fibres crosslinked to
+    each other alone, are translated.
+
+    Rotation (cell custom data fibre_rotation): the torque of the contact and of
+    the traction, about the centre of the fibre or about its crosslink point if
+    it has exactly one, is added to the angular velocity of the fibre. The fibre
+    is rotated once per mechanics step, by all the cells in contact with it
+    (see PhysiMeSS_Fibre::rotate).
+
+    In 2D simulations everything is computed in the z=0 plane.
+*/
+void PhysiMeSS_Fibre::add_potentials_from_cell(PhysiMeSS_Cell* cell)
 {
-    // fibres only get pushed or rotated by motile cells
-    if (!cell->phenotype.motility.is_motile || X_crosslink_count >= 2) {
+    if ( !(this->phenotype.motility.is_motile) || this->X_crosslink_count >= 2) {
         return;
     }
 
-    double distance = 0.0;
-    nearest_point_on_fibre(cell->position, displacement);
-    for (int index = 0; index < 3; index++) {
-        distance += displacement[index] * displacement[index];
+    const bool planar = default_microenvironment_options.simulate_2D;
+    const int dimensions = planar ? 2 : 3;
+
+    // displacement: vector from the nearest point on the fibre axis to the cell centre
+    nearest_point_on_fibre(cell->position, this->displacement);
+    if (planar) {
+        this->displacement[2] = 0.0;
     }
-    distance = std::max(sqrt(distance), 0.00001);
-    // fibre should only interact with cell if it comes within cell radius plus fibre radius (note fibre radius ~2 micron)
-    double R = phenotype.geometry.radius + mRadius;
-    if (distance <= R) {
+
+    double distance = std::max(norm(this->displacement), 0.00001);
+    double R = cell->phenotype.geometry.radius + this->mRadius;
+    if (distance > R) {
+        return; // no interaction
+    }
+
+    // repulsion as per PhysiCell
+    const double effective_repulsion = sqrt(this->phenotype.mechanics.cell_cell_repulsion_strength *
+                                            cell->phenotype.mechanics.cell_cell_repulsion_strength);
+    const std::vector<double> contact = PhysiMeSS_Geometry::contact_velocity(this->displacement, R, effective_repulsion);
+
+    if (cell->custom_data["fibre_rotation"] > 0.5) {
         std::vector<double> point_of_impact(3, 0.0);
-        for (int index = 0; index < 3; index++) {
-            point_of_impact[index] = (*cell).position[index] - displacement[index];
-        }
-        // cell-fibre pushing only if fibre no crosslinks
-        if (X_crosslink_count == 0) {
-            //fibre pushing turned on
-            if (cell->custom_data["fibre_pushing"] > 0.5) {
-                // as per PhysiCell
-                static double simple_pressure_scale = 0.027288820670331;
-                // temp_r = 1 - distance/R;
-                double temp_r = 0;
-                temp_r = -distance;
-                temp_r /= R;
-                temp_r += 1.0;
-                temp_r *= temp_r;
-                // add the relative pressure contribution NOT SURE IF NEEDED
-                state.simple_pressure += (temp_r / simple_pressure_scale);
-
-                double effective_repulsion = sqrt(phenotype.mechanics.cell_cell_repulsion_strength *
-                                                    (*cell).phenotype.mechanics.cell_cell_repulsion_strength);
-                temp_r *= effective_repulsion;
-
-                if (fabs(temp_r) < 1e-16) { return; }
-                temp_r /= distance;
-                naxpy(&velocity, temp_r, displacement);
-            }
-
-            // fibre rotation turned on (2D)
-            if (cell->custom_data["fibre_rotation"] > 0.5) {
-                std::vector<double> old_orientation(3, 0.0);
-                for (int i = 0; i < 2; i++) {
-                    old_orientation[i] = state.orientation[i];
-                }
-
-                double moment_arm_magnitude = sqrt(
-                        point_of_impact[0] * point_of_impact[0] + point_of_impact[1] * point_of_impact[1]);
-                double impulse = cell->custom_data["fibre_sticky"]*(*cell).phenotype.motility.migration_speed * moment_arm_magnitude;
-                double fibre_length = 2 * mLength;
-                double angular_velocity = impulse / (0.5 * fibre_length * fibre_length);
-                double angle = angular_velocity;
-                state.orientation[0] = old_orientation[0] * cos(angle) - old_orientation[1] * sin(angle);
-                state.orientation[1] = old_orientation[0] * sin(angle) + old_orientation[1] * cos(angle);
-                normalize(&state.orientation);
-            }
+        // a free fibre rotates about its centre, a fibre with one crosslink about the crosslink
+        std::vector<double> pivot(3, 0.0);
+        std::vector<double> centre(3, 0.0);
+        // contact + traction of the migrating cell
+        std::vector<double> cell_action(3, 0.0);
+        const std::vector<double>& pivot_position = (X_crosslink_count == 1) ? this->fibres_crosslink_point : this->position;
+        // adhesion of the cell to fibres
+        const double stickiness = cell->custom_data["fibre_sticky"];
+        for (int i = 0; i < dimensions; i++) {
+            point_of_impact[i] = cell->position[i] - this->displacement[i];
+            pivot[i] = pivot_position[i];
+            centre[i] = this->position[i];
+            cell_action[i] = contact[i] + stickiness * cell->phenotype.motility.motility_vector[i];
         }
 
-        // fibre rotation around other fibre (2D only and fibres intersect at a single point)
-        if (cell->custom_data["fibre_rotation"] > 0.5 && X_crosslink_count == 1) {
-            double distance_fibre_centre_to_crosslink = 0.0;
-            std::vector<double> fibre_centre_to_crosslink(3, 0.0);
-            for (int i = 0; i < 2; i++) {
-                fibre_centre_to_crosslink[i] = fibres_crosslink_point[i]-position[i];
-                distance_fibre_centre_to_crosslink += fibre_centre_to_crosslink[i]*fibre_centre_to_crosslink[i];
-            }
-            distance_fibre_centre_to_crosslink = sqrt(distance_fibre_centre_to_crosslink);
-
-            std::vector<double> old_orientation(3, 0.0);
-            for (int i = 0; i < 2; i++) {
-                old_orientation[i] = state.orientation[i];
-            }
-            double moment_arm_magnitude = sqrt(
-                    point_of_impact[0] * point_of_impact[0] + point_of_impact[1] * point_of_impact[1]);
-            double impulse = cell->custom_data["fibre_sticky"]*(*cell).phenotype.motility.migration_speed * moment_arm_magnitude;
-            double fibre_length = 2 * mLength;
-            double angular_velocity = impulse / (0.5 * fibre_length * fibre_length);
-            double angle = angular_velocity;
-            state.orientation[0] = old_orientation[0] * cos(angle) - old_orientation[1] * sin(angle);
-            state.orientation[1] = old_orientation[0] * sin(angle) + old_orientation[1] * cos(angle);
-            normalize(&state.orientation);
-            position[0] = fibres_crosslink_point[0]-distance_fibre_centre_to_crosslink*state.orientation[0];
-            position[1] = fibres_crosslink_point[1]-distance_fibre_centre_to_crosslink*state.orientation[1];
+        const std::vector<double> omega = PhysiMeSS_Geometry::angular_velocity_about_pivot(
+            pivot, centre, point_of_impact, cell_action, this->mLength);
+        for (int i = 0; i < 3; i++) {
+            this->angular_velocity[i] += omega[i];
         }
     }
 
-    return;
+    // only free fibres, or pairs of fibres crosslinked to each other alone, can be pushed
+    if ( X_crosslink_count == 0 ||
+        ((this->fibres_crosslinkers).size() == 1 && static_cast<PhysiMeSS_Fibre*>((this->fibres_crosslinkers[0]))->fibres_crosslinkers.size() < 2)) {
+        if (cell->custom_data["fibre_pushing"] > 0.5) {
+            // add the relative pressure contribution
+            static double simple_pressure_scale = 0.027288820670331;
+            double temp_r = 1 - distance/R;
+            temp_r *= temp_r; // (1 - d/R)^2
+            state.simple_pressure += (temp_r / simple_pressure_scale);
+
+            if (fabs(temp_r * effective_repulsion) > 1e-16) { // no push when there is almost no overlap between fibre and cell
+                for (int i = 0; i < 3; i++) {
+                    velocity[i] += contact[i];
+                }
+            }
+        }
+    }
 }
 
+/*
+    Rotation of the fibre during dt, with the angular velocity accumulated in
+    add_potentials_from_cell:
+        angle = |angular_velocity| * dt
+    about its centre, or about its crosslink point if it has exactly one.
+*/
+void PhysiMeSS_Fibre::rotate(double dt)
+{
+    const std::vector<double> omega = this->angular_velocity;
+    this->angular_velocity.assign(3, 0.0);
+
+    if ( !(this->phenotype.motility.is_motile) || this->X_crosslink_count >= 2) {
+        return;
+    }
+
+    const int dimensions = default_microenvironment_options.simulate_2D ? 2 : 3;
+    const std::vector<double>& pivot_position = (X_crosslink_count == 1) ? this->fibres_crosslink_point : this->position;
+    std::vector<double> pivot(3, 0.0);
+    std::vector<double> centre(3, 0.0);
+    std::vector<double> rotation_vector(3, 0.0);
+    for (int i = 0; i < dimensions; i++) {
+        pivot[i] = pivot_position[i];
+        centre[i] = this->position[i];
+    }
+    for (int i = 0; i < 3; i++) {
+        rotation_vector[i] = dt * omega[i];
+    }
+
+    const PhysiMeSS_Geometry::FibreRotation rotation = PhysiMeSS_Geometry::rotate_fibre_about_pivot(
+        pivot, centre, this->state.orientation, rotation_vector);
+    if (!rotation.rotated) {
+        return;
+    }
+
+    this->state.orientation = rotation.orientation;
+    for (int i = 0; i < dimensions; i++) {
+        this->position[i] = rotation.centre[i];
+    }
+}
 
 void PhysiMeSS_Fibre::add_potentials_from_fibre(PhysiMeSS_Fibre* other_fibre) 
 {
@@ -301,7 +327,6 @@ void PhysiMeSS_Fibre::register_fibre_voxels() {
     }
     // first add the voxel of the fibre end point
     voxel = this->get_container()->underlying_mesh.nearest_voxel_index(fibre_end);
-    //std::cout << voxel << " " ;
     physimess_voxels.push_back(voxel);
     if (std::find(this->get_container()->agent_grid[voxel].begin(),
                     this->get_container()->agent_grid[voxel].end(),
@@ -315,7 +340,6 @@ void PhysiMeSS_Fibre::register_fibre_voxels() {
             point_on_fibre[i] = fibre_start[i] + j * voxel_size * this->state.orientation[i];
         }
         voxel = this->get_container()->underlying_mesh.nearest_voxel_index(point_on_fibre);
-        //std::cout << voxel << " " ;
         physimess_voxels.push_back(voxel);
         if (std::find(this->get_container()->agent_grid[voxel].begin(),
                         this->get_container()->agent_grid[voxel].end(),
@@ -323,7 +347,6 @@ void PhysiMeSS_Fibre::register_fibre_voxels() {
             this->get_container()->agent_grid[voxel].push_back(this);
         }
     }
-    //std::cout << std::endl;
 
     physimess_voxels.sort();
     physimess_voxels.unique();
@@ -340,197 +363,150 @@ void PhysiMeSS_Fibre::deregister_fibre_voxels()
 }
 
 
-std::vector<double> PhysiMeSS_Fibre::nearest_point_on_fibre(std::vector<double> point, std::vector<double> &displacement) 
+/*
+    Computes the vector from the point of the fibre axis nearest to "point", to "point".
+    The result is stored in "displacement" and returned.
+*/
+std::vector<double> PhysiMeSS_Fibre::nearest_point_on_fibre(const std::vector<double>& point, std::vector<double> &displacement)
 {
-
     // don't bother if the "fibre_agent" is not a fibre
     if (!isFibre(this)) { return displacement; }
 
-    double fibre_length = 2 * this->mLength;
-    // vector pointing from one endpoint of "fibre_agent" to "point"
-    std::vector<double> fibre_to_agent(3, 0.0);
-    // |fibre_to_agent| squared
-    double fibre_to_agent_length_squared = 0;
-    // scalar product fibre_to_agent * fibre_vector
-    double fibre_to_agent_dot_fibre_vector = 0;
-
-    double distance = 0;
-    for (unsigned int i = 0; i < 3; i++) {
-        fibre_to_agent[i] = point[i] - (this->position[i]
-                                        - this->mLength * this->state.orientation[i]);
-        fibre_to_agent_length_squared += fibre_to_agent[i] * fibre_to_agent[i];
-        fibre_to_agent_dot_fibre_vector += fibre_to_agent[i] * fibre_length * this->state.orientation[i];
-    }
-
-    // "point" is closest to the selected endpoint of "fibre_agent"
-    if (fibre_to_agent_dot_fibre_vector < 0.) {
-        for (int i = 0; i < 3; i++) {
-            displacement[i] = fibre_to_agent[i];
-        }
-        //std::cout << "The point is closest to the start of the fibre" << std::endl;
-        //std::cout << " Displacement: " << displacement << std::endl;
-    }
-        // “point” is closest to the other endpoint of “fibre_agent”
-    else if (fibre_to_agent_dot_fibre_vector > fibre_length * fibre_length) {
-        for (unsigned int i = 0; i < 3; i++) {
-            displacement[i] = point[i] - (this->position[i]
-                                            + this->mLength * this->state.orientation[i]);
-        }
-        //std::cout << "The point is closest to the end of the fibre" << std::endl;
-        //std::cout << " Displacement: " << displacement << std::endl;
-    }
-        // “point” is closest to a point along “fibre_agent”
-    else {
-        double fibre_to_agent_length_cos_alpha_squared =
-                fibre_to_agent_dot_fibre_vector * fibre_to_agent_dot_fibre_vector /
-                (fibre_length * fibre_length);
-        double l = sqrt(fibre_to_agent_length_cos_alpha_squared);
-        for (unsigned int i = 0; i < 3; i++) {
-            displacement[i] = fibre_to_agent[i] - l * this->state.orientation[i];
-        }
-        //std::cout << "The point is closest to a point along the fibre" << std::endl;
-        //std::cout << " Displacement: " << displacement << std::endl;
-    }
-
-    // the function returns the displacement vector
+    displacement = PhysiMeSS_Geometry::displacement_from_fibre(point, this->position, this->state.orientation, this->mLength);
     return displacement;
 }
 
-
-
-void PhysiMeSS_Fibre::check_fibre_crosslinks(PhysiMeSS_Fibre *fibre_neighbor) {
-
+/*
+    Tests whether this fibre is crosslinked with a neighbouring fibre, i.e. whether
+    the two fibres touch. If so, the neighbour is added to the crosslinkers of this
+    fibre and the crosslink point (on this fibre, or the touching endpoint) is recorded.
+*/
+void PhysiMeSS_Fibre::check_fibre_crosslinks(PhysiMeSS_Fibre *fibre_neighbor)
+{
     if (this == fibre_neighbor) { return; }
+    if (!isFibre(this) || !isFibre(fibre_neighbor)) { return; }
 
-    if (isFibre(this) && isFibre(fibre_neighbor)) {
+    double co_length = this->mLength + fibre_neighbor->mLength;
+    double co_radius = this->mRadius + fibre_neighbor->mRadius;
 
-        // fibre endpoints
-        std::vector<double> point1(3, 0.0);
-        std::vector<double> point2(3, 0.0);
-        std::vector<double> point3(3, 0.0);
-        std::vector<double> point4(3, 0.0);
-        for (int i = 0; i < 3; i++) {
-            // endpoints of "this" fibre
-            point1[i] = this->position[i] - mLength * this->state.orientation[i];
-            point2[i] = this->position[i] + mLength * this->state.orientation[i];
-            // endpoints of "neighbor" fibre
-            point3[i] = fibre_neighbor->position[i] - fibre_neighbor->mLength * fibre_neighbor->state.orientation[i];
-            point4[i] = fibre_neighbor->position[i] + fibre_neighbor->mLength * fibre_neighbor->state.orientation[i];
-        }
+    // vector between fibre centres
+    std::vector<double> centre_to_centre(3, 0.0);
+    for (int i = 0; i < 3; i++) {
+        centre_to_centre[i] = fibre_neighbor->position[i] - this->position[i];
+    }
+    double distance = norm(centre_to_centre);
 
-        //vectors between fibre endpoints
-        std::vector<double> p1_to_p2(3, 0.0);
-        std::vector<double> p3_to_p4(3, 0.0);
-        std::vector<double> p1_to_p3(3, 0.0);
-        std::vector<double> centre_to_centre(3, 0.0);
-        for (int i = 0; i < 3; i++) {
-            // "fibre" fibre vector
-            p1_to_p2[i] = point2[i] - point1[i];
-            // "neighbor" fibre vector
-            p3_to_p4[i] = point4[i] - point3[i];
-            // vector from "fibre" to "neighbor"
-            p1_to_p3[i] = point3[i] - point1[i];
-            // vector between fibre centres
-            centre_to_centre[i] = fibre_neighbor->position[i] - this->position[i];
-        }
+    // the fibres are too far apart to touch
+    if (distance > co_length) { return; }
 
-        double co_radius = this->mRadius + fibre_neighbor->mRadius;
-        double co_length = this->mLength + fibre_neighbor->mLength;
-        std::vector<double> zero(3, 0.0);
-        double distance = PhysiCell::dist(zero, centre_to_centre);
-        normalize(&centre_to_centre);
+    std::vector<double> p1(3, 0.0); // endpoints of "this" fibre
+    std::vector<double> p2(3, 0.0);
+    std::vector<double> p3(3, 0.0); // endpoints of "neighbor" fibre
+    std::vector<double> p4(3, 0.0);
+    for (int i = 0; i < 3; i++) {
+        p1[i] = this->position[i] - mLength * this->state.orientation[i];
+        p2[i] = this->position[i] + mLength * this->state.orientation[i];
+        p3[i] = fibre_neighbor->position[i] - fibre_neighbor->mLength * fibre_neighbor->state.orientation[i];
+        p4[i] = fibre_neighbor->position[i] + fibre_neighbor->mLength * fibre_neighbor->state.orientation[i];
+    }
 
-        /* test if fibres intersect
-           (1) if fibres are coplanar and parallel:
-           the cross product of the two fibre vectors is zero
-           [(P2 - P1) x (P4 - P3)].[(P2 - P1) x (P4 - P3)] = 0 */
-        std::vector<double> FCP = cross_product(p1_to_p2, p3_to_p4);
-        /*  coplanar parallel fibres could intersect if colinear
-            i.e. the orientation of the fibres are parallel or
-            antiparallel to the centre_to_centre vector and
-            distance between fibre centres is less than their co_length */
-        if (dot_product(FCP,FCP) == 0 &&
-            (centre_to_centre == this->state.orientation ||
-            centre_to_centre == -1.0 * this->state.orientation) &&
-            distance <= co_length) {
-            //std::cout << "fibre " << fibre->ID << " crosslinks with parallel colinear fibre " <<  (*fibre_neighbor).ID << std::endl;
-            if (std::find(this->fibres_crosslinkers.begin(), this->fibres_crosslinkers.end(), (fibre_neighbor)) ==
-                this->fibres_crosslinkers.end()) {
-                this->fibres_crosslinkers.push_back(fibre_neighbor);
-            }
-            this->fibres_crosslink_point = this->position + this->mLength * centre_to_centre;
-        }
-        /* (2) parallel fibres may sit on top of one another
-            we check the distance between fibre end points and
-            the nearest point on neighbor fibre to see if they do */
-        std::vector<double> displacement(3, 0.0);
-        fibre_neighbor->nearest_point_on_fibre(point1, displacement);
-        double test_point1 = PhysiCell::dist(zero, displacement);
-        fibre_neighbor->nearest_point_on_fibre(point2, displacement);
-        double test_point2 = PhysiCell::dist(zero, displacement);
-        this->nearest_point_on_fibre(point3, displacement);
-        double test_point3 = PhysiCell::dist(zero, displacement);
-        this->nearest_point_on_fibre(point4, displacement);
-        double test_point4 = PhysiCell::dist(zero, displacement);
-        if (std::abs(test_point1) <= co_radius ||
-            std::abs(test_point2) <= co_radius ||
-            std::abs(test_point3) <= co_radius ||
-            std::abs(test_point4) <= co_radius &&
-            centre_to_centre != this->state.orientation &&
-            centre_to_centre != -1.0 * this->state.orientation) {
-            //std::cout << "fibre " << fibre->ID << " crosslinks in parallel plane with fibre " <<  (*fibre_neighbor).ID << std::endl;
-            if (std::find(this->fibres_crosslinkers.begin(), this->fibres_crosslinkers.end(), (fibre_neighbor)) ==
-                this->fibres_crosslinkers.end()) {
-                this->fibres_crosslinkers.push_back(fibre_neighbor);
-            }
-            this->fibres_crosslink_point = point1;
-        }
-        /*  (3) if fibres are skew (in parallel planes):
-            the scalar triple product (P3 - P1) . [(P2 - P1) x (P4 - P3)] != 0
-            so intersecting fibres require (P3 - P1) . [(P2 - P1) x (P4 - P3)] = 0
-            we include a tolerance on this to allow for fibre radius */
-        double test2_tolerance = co_radius;
-        double test2 = dot_product(p1_to_p3, FCP);
-        if (std::abs(test2) < test2_tolerance) {
-            double a = dot_product(p1_to_p2, p1_to_p3) / dot_product(p1_to_p2, p1_to_p2);
-            double b = dot_product(p1_to_p2, p3_to_p4) / dot_product(p1_to_p2, p1_to_p2);
-            std::vector<double> c(3, 0.0);
-            std::vector<double> n(3, 0.0);
+    std::vector<double> p1_to_p2(3, 0.0); // "this" fibre vector
+    std::vector<double> p3_to_p4(3, 0.0); // "neighbor" fibre vector
+    std::vector<double> p1_to_p3(3, 0.0); // from "this" fibre to "neighbor"
+    std::vector<double> p3_to_p1(3, 0.0);
+    for (int i = 0; i < 3; i++) {
+        p1_to_p2[i] = p2[i] - p1[i];
+        p3_to_p4[i] = p4[i] - p3[i];
+        p1_to_p3[i] = p3[i] - p1[i];
+        p3_to_p1[i] = p1[i] - p3[i];
+    }
+
+    // distance from each endpoint to the other fibre
+    std::vector<double> disp(3, 0.0);
+    double test_point1 = norm(fibre_neighbor->nearest_point_on_fibre(p1, disp));
+    double test_point2 = norm(fibre_neighbor->nearest_point_on_fibre(p2, disp));
+    double test_point3 = norm(this->nearest_point_on_fibre(p3, disp));
+    double test_point4 = norm(this->nearest_point_on_fibre(p4, disp));
+
+    normalize(&centre_to_centre);
+
+    std::vector<double> n = cross_product(p1_to_p2, p3_to_p4);
+    double n_norm = norm(n);
+
+    if (n_norm < co_radius) {
+        // (1) the fibres are (nearly) parallel
+
+        if (centre_to_centre == this->state.orientation || centre_to_centre == -1.0 * this->state.orientation) {
+            // colinear fibres touching end to end (distance <= co_length was checked above):
+            // the crosslink point is the endpoint of this fibre
+            this->fibres_crosslinkers.push_back(fibre_neighbor);
             for (int i = 0; i < 3; i++) {
-                c[i] = b * p1_to_p2[i] - p3_to_p4[i];
-                n[i] = p1_to_p3[i] - a * p1_to_p2[i];
-            }
-            double t_neighbor = dot_product(c, n) / dot_product(c, c);
-            double t_this = a + b * t_neighbor;
-            std::vector<double> crosslink_point(3, 0.0);
-            for (int i = 0; i < 2; i++) {
-                crosslink_point[i] = point1[i] + t_this * p1_to_p2[i];
-            }
-            /*  For fibres to intersect the "t" values for both line equations
-                must lie in [0,1] we include a tolerance to allow for fibre normalized co_radius */
-            double tolerance = co_radius/co_length; //(*fibre_neighbor).custom_data["mRadius"] / (2 * fibre->custom_data["mLength"]);
-            double lower_bound = 0.0 - tolerance;
-            double upper_bound = 1.0 + tolerance;
-            if (lower_bound <= t_neighbor && t_neighbor <= upper_bound &&
-                lower_bound <= t_this && t_this <= upper_bound) {
-                if (std::find(this->fibres_crosslinkers.begin(), this->fibres_crosslinkers.end(), (fibre_neighbor)) ==
-                    this->fibres_crosslinkers.end()) {
-                    //std::cout << "fibre " << fibre->ID << " crosslinks with fibre " << (*fibre_neighbor).ID << std::endl;
-                    this->fibres_crosslinkers.push_back(fibre_neighbor);
-                }
-                this->fibres_crosslink_point = crosslink_point;
+                this->fibres_crosslink_point[i] = this->position[i] + this->mLength * centre_to_centre[i];
             }
         }
-    } else { return; }
+        else if (test_point1 <= co_radius || test_point2 <= co_radius ||
+                 test_point3 <= co_radius || test_point4 <= co_radius) {
+            // parallel fibres lying on top of one another
+            this->fibres_crosslinkers.push_back(fibre_neighbor);
+            this->fibres_crosslink_point = (test_point1 < test_point2) ? p1 : p2;
+        }
+        return;
+    }
+
+    // (2) the fibres are not parallel: the distance between their supporting lines
+    //     is |(P3 - P1) . n| / |n|  with n = (P2 - P1) x (P4 - P3)
+    double line_distance = std::fabs(dot_product(p1_to_p3, n)) / n_norm;
+    if (line_distance > co_radius) {
+        return;
+    }
+
+    std::vector<double> d1(3, 0.0); // unit vectors along each fibre
+    std::vector<double> d2(3, 0.0);
+    double p1_to_p2_norm = norm(p1_to_p2);
+    double p3_to_p4_norm = norm(p3_to_p4);
+    for (int i = 0; i < 3; i++) {
+        d1[i] = p1_to_p2[i] / p1_to_p2_norm;
+        d2[i] = p3_to_p4[i] / p3_to_p4_norm;
+    }
+
+    // closest points of the two lines: c1 = p1 + t1 d1 on "this", c2 = p3 + t2 d2 on "neighbor"
+    std::vector<double> n2 = cross_product(d2, n);
+    std::vector<double> n1 = cross_product(d1, n);
+    double t1 = dot_product(p1_to_p3, n2) / dot_product(d1, n2);
+    double t2 = dot_product(p3_to_p1, n1) / dot_product(d2, n1);
+    std::vector<double> c1(3, 0.0);
+    std::vector<double> c2(3, 0.0);
+    std::vector<double> diff(3, 0.0);
+    for (int i = 0; i < 3; i++) {
+        c1[i] = p1[i] + t1 * d1[i];
+        c2[i] = p3[i] + t2 * d2[i];
+        diff[i] = c2[i] - c1[i];
+    }
+
+    if (norm(diff) > co_radius) {
+        return;
+    }
+
+    if (0 <= t1 && t1 <= 2 * this->mLength && 0 <= t2 && t2 <= 2 * fibre_neighbor->mLength) {
+        // the closest points of the lines are on both fibres
+        this->fibres_crosslinkers.push_back(fibre_neighbor);
+        this->fibres_crosslink_point = c1;
+    }
+    else if (test_point1 < co_radius || test_point2 < co_radius) {
+        // an endpoint of this fibre touches the neighbor
+        this->fibres_crosslinkers.push_back(fibre_neighbor);
+        this->fibres_crosslink_point = (test_point1 < test_point2) ? p1 : p2;
+    }
+    else if (test_point3 < co_radius || test_point4 < co_radius) {
+        // an endpoint of the neighbor touches this fibre
+        this->fibres_crosslinkers.push_back(fibre_neighbor);
+        this->fibres_crosslink_point = (test_point3 < test_point4) ? p3 : p4;
+    }
 }
 
-
-void PhysiMeSS_Fibre::add_crosslinks() 
+void PhysiMeSS_Fibre::add_crosslinks()
 {
-    for (auto* neighbor : physimess_neighbors)
-    {
-        if (isFibre(neighbor)) {
-            this->check_fibre_crosslinks(static_cast<PhysiMeSS_Fibre*>(neighbor));
-        }
+    for (auto* neighbor : physimess_neighbors) {
+        this->check_fibre_crosslinks(static_cast<PhysiMeSS_Fibre*>(neighbor));
     }
 }

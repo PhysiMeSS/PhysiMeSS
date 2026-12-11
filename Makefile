@@ -198,6 +198,10 @@ physimess-sample:
 	cp ./config/PhysiCell_settings.xml ./config/PhysiCell_settings-backup.xml 
 	cp -r ./sample_projects/physimess/config/* ./config/
 
+
+physimess-tests:
+	$(MAKE) -C ./tests/unit/physimess run
+
 custom-division-sample:
 	cp -r ./sample_projects/custom_division/custom_modules/* ./custom_modules/
 	touch main.cpp && cp main.cpp main-backup.cpp
