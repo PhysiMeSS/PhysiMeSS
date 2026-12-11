@@ -236,7 +236,10 @@ crosslinks are first computed at the first mechanics step.
 - **What.** The fibre mechanics (neighbours, crosslinks, rotation) runs every `dt_mechanics`,
   whatever its value.
 - **Why.** In version 1.0.1 it only ran when `dt_mechanics` was 0.1 min: with another value cells
-  and fibres did not interact at all.
+  and fibres did not interact at all. The update of PhysiMeSS to PhysiCell 1.14.2 replaced that
+  test by the time criterion of PhysiCell (an update when `last update + dt_mechanics - dt_diffusion/2`
+  is reached), but the first update only happened at time zero for `dt_mechanics` up to about
+  0.1 min. The fibre mechanics now also always runs at the first mechanics step.
 - **Note.** PhysiCell itself requires `dt_mechanics` to be a multiple of `dt_diffusion`.
 
 ## 7. Robustness

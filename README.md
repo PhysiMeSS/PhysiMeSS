@@ -2,9 +2,9 @@
 PhysiMeSS (PhysiCell Microenvironment Structure Simulation) is a PhysiCell add-on which allows users to simulate ECM components as agents. 
 
 **Version:** 1.0.1
-**Base PhysiCell Version:** 1.14.0
+**Base PhysiCell Version:** 1.14.2
 
-**Release date:** 16 September 2024
+**Release date:** 18 Novembre 2026
 
 ## Paper
 PhysiMeSS paper is available on Gigabyte : [https://gigabytejournal.com/articles/136](https://gigabytejournal.com/articles/136). 

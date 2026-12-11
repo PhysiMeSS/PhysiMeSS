@@ -148,9 +148,9 @@ void physimess_update_cell_velocity( Cell* pCell, Phenotype& phenotype, double d
 
 void physimess_mechanics( double dt ) 
 {    
-    static double dt_tolerance = 0.001 * dt; 
-    // first call, or dt elapsed since the last update (whatever the value of dt)
-    if( !mechanics_initialized || PhysiCell_globals.current_time - last_update_time > dt - dt_tolerance )
+    // first call, or dt elapsed since the last update: last_update_time + dt is the next update time,
+    // - 0.5 * diffusion_dt gives the time step closest to it (diffusion_dt is the smallest time step)
+    if( !mechanics_initialized || PhysiCell_globals.current_time >= last_update_time + dt - 0.5 * diffusion_dt )
     {
         last_update_time = PhysiCell_globals.current_time;
         mechanics_initialized = true;
