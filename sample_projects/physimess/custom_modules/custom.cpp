@@ -222,8 +222,15 @@ void setup_tissue( void )
 			{
 				
 				double relative_fibres_volume = read_RelativeFibreVolume();
+				// volume of a cylindrical fibre: pi r^2 L (pi approximated as 3.14)
 				double fibre_volume = pCD->custom_data["fibre_length"]*pCD->custom_data["fibre_radius"]*pCD->custom_data["fibre_radius"]*3.14;
 				double microenvironment_volume = Xrange*Yrange*Zrange;
+				if (relative_fibres_volume > 0 && (fibre_volume <= 0 || microenvironment_volume <= 0)) {
+					std::cerr << "Error: cannot create fibres of type " << pCD->name << " up to a relative volume of "
+					<< relative_fibres_volume << ": the volume of a fibre (" << fibre_volume << ") and of the domain ("
+					<< microenvironment_volume << ") must be positive. Check fibre_length and fibre_radius." << std::endl;
+					exit(EXIT_FAILURE);
+				}
 				int fibres_count = 0;
 				while (fibres_count*fibre_volume/microenvironment_volume < relative_fibres_volume ) {
 					Cell* pC;
@@ -290,40 +297,32 @@ void setup_tissue( void )
 	remove_physimess_out_of_bounds_fibres();
 	
 	// remove the fibres which overlap with cells at initialisation
-	// (collected first: deleting an agent modifies all_cells and the agent grid)
+	// (collected first: deleting an agent modifies all_cells and the agent grid).
+	// All the fibres are tested: at this point a fibre is only registered in the voxel of its centre,
+	// so a long fibre can overlap a cell far from the voxels around the cell.
 	std::vector<Cell*> overlapping_fibres;
-	auto collect_overlapping_fibres = [&overlapping_fibres]( Cell* cell, const std::vector<Cell*>& candidates )
+	for (auto* candidate: *all_cells)
 	{
-		for (auto* neighbor: candidates)
-		{
-			if (!isFibre(neighbor))
-				continue;
-
-			PhysiMeSS_Fibre* fibre = static_cast<PhysiMeSS_Fibre*>(neighbor);
-			std::vector<double> disp(3,0.0);
-			if (norm(fibre->nearest_point_on_fibre(cell->position, disp)) < cell->phenotype.geometry.radius + fibre->mRadius
-				&& std::find(overlapping_fibres.begin(), overlapping_fibres.end(), neighbor) == overlapping_fibres.end())
-			{
-				overlapping_fibres.push_back(neighbor);
-			}
-		}
-	};
-
-	for (auto* cell: *all_cells)
-	{
-		if (isFibre(cell))
+		if (!isFibre(candidate))
 			continue;
+		PhysiMeSS_Fibre* fibre = static_cast<PhysiMeSS_Fibre*>(candidate);
 
-		Cell_Container* container = cell->get_container();
-		int voxel_index = cell->get_current_mechanics_voxel_index();
-
-		collect_overlapping_fibres(cell, container->agent_grid[voxel_index]);
-		for (auto neighbor_voxel_index: container->underlying_mesh.moore_connected_voxel_indices[voxel_index])
+		for (auto* cell: *all_cells)
 		{
-			if(!is_neighbor_voxel(cell, container->underlying_mesh.voxels[voxel_index].center, container->underlying_mesh.voxels[neighbor_voxel_index].center, neighbor_voxel_index))
+			if (isFibre(cell))
 				continue;
 
-			collect_overlapping_fibres(cell, container->agent_grid[neighbor_voxel_index]);
+			double contact_distance = cell->phenotype.geometry.radius + fibre->mRadius;
+			// quick rejection: the cell is farther from the fibre centre than its half length plus the contact distance
+			if (dist(cell->position, fibre->position) > fibre->mLength + contact_distance)
+				continue;
+
+			std::vector<double> disp(3,0.0);
+			if (norm(fibre->nearest_point_on_fibre(cell->position, disp)) < contact_distance)
+			{
+				overlapping_fibres.push_back(candidate);
+				break;
+			}
 		}
 	}
 	for (auto* fibre: overlapping_fibres)
