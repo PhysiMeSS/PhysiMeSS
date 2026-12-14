@@ -1,10 +1,13 @@
 #include "PhysiMeSS_cell.h"
 #include "PhysiMeSS_fibre.h"
+#include "PhysiMeSS_geometry.h"
 
 PhysiMeSS_Cell::PhysiMeSS_Cell()
 {
     stuck_counter = 0;
     unstuck_counter = 0;
+    fibre_contact_damping = 0.0;
+    fibre_contact_orientation.assign(3, 0.0);
 }
 
 
@@ -22,46 +25,35 @@ void PhysiMeSS_Cell::deregister_fibre_voxels() {
     return;
 }
 
-
-void PhysiMeSS_Cell::add_potentials_from_fibre(PhysiMeSS_Fibre* pFibre)
-{
-    
+void PhysiMeSS_Cell::add_potentials_from_fibre(PhysiMeSS_Fibre* pFibre) {
+    // displacement: vector from the nearest point on the fibre axis to the cell centre
     double distance = 0.0;
     pFibre->nearest_point_on_fibre(position, displacement);
     for (int index = 0; index < 3; index++) {
         distance += displacement[index] * displacement[index];
     }
     distance = std::max(sqrt(distance), 0.00001);
-    /*if( this->phenotype.motility.is_motile) {
-        std::cout << " determining distance from " << this->type_name << " " << this->ID << " to "
-                    << (*other_agent).type_name << " " << (*other_agent).ID
-                    << "   the distance is " << distance << std::endl;
-    }*/
 
     // as per PhysiCell
     static double simple_pressure_scale = 0.027288820670331;
 
-    // check distance relative repulsion and adhesion distances
-    // cell should repel from a fibre if it comes within cell radius plus fibre radius (note fibre radius ~2 micron)
+    // the cell is repelled by a fibre if it comes within cell radius plus fibre radius
     double R = phenotype.geometry.radius + pFibre->mRadius;
-    // cell should feel adhesion over
+    // the cell feels adhesion to the fibre up to this distance
     double max_interactive_distance =
             phenotype.mechanics.relative_maximum_adhesion_distance * phenotype.geometry.radius +
             pFibre->phenotype.mechanics.relative_maximum_adhesion_distance *
             pFibre->mRadius;
 
-    // First Repulsion as per PhysiCell
+    // first repulsion as per PhysiCell
     double temp_r = 0;
     if (distance > R) {
         temp_r = 0;
     } else {
-        // temp_r = 1 - distance/R;
-        temp_r = -distance; // -d
-        temp_r /= R; // -d/R
-        temp_r += 1.0; // 1-d/R
+        temp_r = 1 - distance/R;
         temp_r *= temp_r; // (1-d/R)^2
 
-        // add the relative pressure contribution NOT SURE IF NEEDED
+        // add the relative pressure contribution
         state.simple_pressure += (temp_r / simple_pressure_scale);
 
         double effective_repulsion = sqrt(phenotype.mechanics.cell_cell_repulsion_strength *
@@ -69,44 +61,38 @@ void PhysiMeSS_Cell::add_potentials_from_fibre(PhysiMeSS_Fibre* pFibre)
         temp_r *= effective_repulsion;
     }
 
-    if (fabs(temp_r) < 1e-16) { return; }
-    temp_r /= distance;
+    // when temp_r is close to 0 we do not correct the cell velocity
+    if (fabs(temp_r) > 1e-16) {
+        temp_r /= distance;
+        axpy(&velocity, temp_r, displacement);
+    }
 
-    axpy(&(velocity), temp_r, displacement);
-
-    //Then additional repulsion/adhesion as per Cicely's code
-    double fibre_adhesion = 0;
-    double fibre_repulsion = 0;
+    // Then the adhesion to the fibre and the damping by its contact, which depend on the direction
+    // of the cell relative to the fibre (see PhysiMeSS_geometry.h)
     if (distance < max_interactive_distance) {
         const std::vector<double> previous_velocity = get_previous_velocity();
-        double cell_velocity_dot_fibre_direction = 0.;
+
+        // adhesion: the cell is accelerated along the fibre, in the direction of its motion
+        const std::vector<double> adhesion = PhysiMeSS_Geometry::fibre_adhesion_velocity(
+            previous_velocity, pFibre->state.orientation,
+            this->custom_data["vel_adhesion"], this->custom_data["cell_velocity_max"]);
         for (unsigned int j = 0; j < 3; j++) {
-            cell_velocity_dot_fibre_direction += pFibre->state.orientation[j] * previous_velocity[j];
+            velocity[j] += adhesion[j];
         }
-        double cell_velocity = 0;
-        for (unsigned int j = 0; j < velocity.size(); j++) {
-            cell_velocity += previous_velocity[j] * previous_velocity[j];
+
+        // contact: the cell is slowed down across the fibre. The previous velocity is not subtracted
+        // here (once per fibre, it made the velocity of a cell between fibres diverge): the strongest
+        // contact is kept and damps the motility vector, once, in physimess_update_cell_velocity
+        const double contact_damping = PhysiMeSS_Geometry::fibre_contact_damping(
+            previous_velocity, pFibre->state.orientation, this->custom_data["vel_contact"]);
+        if (contact_damping > fibre_contact_damping) {
+            fibre_contact_damping = contact_damping;
+            fibre_contact_orientation = pFibre->state.orientation;
         }
-        cell_velocity = std::max(sqrt(cell_velocity), 1e-8);
-
-        double p_exponent = 1.0;
-        double q_exponent = 1.0;
-        double xi = fabs(cell_velocity_dot_fibre_direction) / (cell_velocity);
-        double xip = pow(xi, p_exponent);
-        double xiq = pow((1 - xi * xi), q_exponent);
-
-        fibre_adhesion = this->custom_data["vel_adhesion"] * xip *
-                            (1 - cell_velocity / this->custom_data["cell_velocity_max"]);
-
-        fibre_repulsion = this->custom_data["vel_contact"] * xiq;
-
-        axpy(&(velocity), fibre_adhesion, pFibre->state.orientation);
-        naxpy(&(velocity), fibre_repulsion, previous_velocity);
 
         degrade_fibre(pFibre);
     }
 }
-
 
 void PhysiMeSS_Cell::degrade_fibre(PhysiMeSS_Fibre* pFibre)
 {

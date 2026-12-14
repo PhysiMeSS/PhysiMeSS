@@ -1,10 +1,12 @@
+#include "PhysiMeSS_geometry.h"
 #include "PhysiMeSS.h"
 
 #include <algorithm>
 #include <iterator> 
 
 
-static double last_update_time = -mechanics_dt;
+static double last_update_time = 0.0;
+static bool mechanics_initialized = false;
 
 void remove_physimess_out_of_bounds_fibres()
 {
@@ -64,6 +66,9 @@ void physimess_update_cell_velocity( Cell* pCell, Phenotype& phenotype, double d
             }
         }
     } else {
+        // the angular velocity is accumulated below, from the cells in contact with the fibre
+        static_cast<PhysiMeSS_Fibre*>(pCell)->angular_velocity.assign(3, 0.0);
+
         // Count crosslinks
         static_cast<PhysiMeSS_Fibre*>(pCell)->X_crosslink_count = 0;
         if (static_cast<PhysiMeSS_Fibre*>(pCell)->fibres_crosslinkers.size() > 0){
@@ -73,6 +78,11 @@ void physimess_update_cell_velocity( Cell* pCell, Phenotype& phenotype, double d
     }
 
     // std::cout << " AGENT " << pCell->type_name << " " << pCell->ID << " has " ;
+    if (!isFibre(pCell)) {
+        static_cast<PhysiMeSS_Cell*>(pCell)->fibre_contact_damping = 0.0;
+        static_cast<PhysiMeSS_Cell*>(pCell)->fibre_contact_orientation.assign(3, 0.0);
+    }
+
     //add potentials between pCell and its neighbors
     for (auto* neighbor : static_cast<PhysiMeSS_Agent*>(pCell)->physimess_neighbors)
     {
@@ -117,12 +127,16 @@ void physimess_update_cell_velocity( Cell* pCell, Phenotype& phenotype, double d
             << PhysiCell_globals.current_time << std::endl;*/
             ppCell->unstuck_counter++;
             ppCell->force_update_motility_vector(dt);
-            ppCell->velocity += phenotype.motility.motility_vector;
         }
         else {
             pCell->update_motility_vector(dt);
-            pCell->velocity += phenotype.motility.motility_vector;
         }
+
+        // contact with fibres: the motility across the most strongly contacting fibre is damped.
+        // This acts on the motility only, not on the previous velocity, so it cannot feed the
+        // velocity back into itself.
+        pCell->velocity += PhysiMeSS_Geometry::damp_motility_across_fibre(
+            phenotype.motility.motility_vector, ppCell->fibre_contact_orientation, ppCell->fibre_contact_damping);
 
         if(ppCell->unstuck_counter == unstuck_threshold+1){
             ppCell->unstuck_counter = 0;
@@ -134,9 +148,22 @@ void physimess_update_cell_velocity( Cell* pCell, Phenotype& phenotype, double d
 
 void physimess_mechanics( double dt ) 
 {    
-    if ( PhysiCell_globals.current_time >= last_update_time + dt - 0.5 * diffusion_dt) // last_update_time + dt = next update time; - 0.5 * diffusion_dt will give the time step closest to the desired next time (assumign diffusion_dt is the smallest time step)
+    // first call, or dt elapsed since the last update: last_update_time + dt is the next update time,
+    // - 0.5 * diffusion_dt gives the time step closest to it (diffusion_dt is the smallest time step)
+    if( !mechanics_initialized || PhysiCell_globals.current_time >= last_update_time + dt - 0.5 * diffusion_dt )
     {
         last_update_time = PhysiCell_globals.current_time;
+        mechanics_initialized = true;
+
+        // rotate the fibres with the angular velocities accumulated during the last mechanics step
+        // (before the neighbours and the crosslinks are determined again)
+        for( int i=0; i < (*all_cells).size(); i++ )
+        {
+            Cell* pC = (*all_cells)[i];
+            if (isFibre(pC)) {
+                static_cast<PhysiMeSS_Fibre*>(pC)->rotate(dt);
+            }
+        }
         
         //#pragma omp parallel for
         // This is not parallel because we are modifying the agend grid
@@ -183,6 +210,11 @@ void physimess_mechanics( double dt )
             Cell* pC = (*all_cells)[i];
             if (isFibre(pC)) {
                 static_cast<PhysiMeSS_Fibre*>(pC)->add_crosslinks();
+                // number of crosslinks of the fibre, saved with the custom data when the variable exists
+                int crosslink_count_index = pC->custom_data.find_variable_index("crosslink_count");
+                if (crosslink_count_index >= 0) {
+                    pC->custom_data[crosslink_count_index] = static_cast<PhysiMeSS_Fibre*>(pC)->fibres_crosslinkers.size();
+                }
             }
         }
     }

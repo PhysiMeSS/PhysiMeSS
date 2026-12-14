@@ -72,6 +72,9 @@
 #include <cmath>
 #include <omp.h>
 #include <fstream>
+#include <iostream>
+#include <string>
+#include <cstring> // for strcmp
 
 #include "./core/PhysiCell.h"
 #include "./modules/PhysiCell_standard_modules.h" 
@@ -86,24 +89,59 @@ using namespace PhysiCell;
 int main( int argc, char* argv[] )
 {
 	// load and parse settings file(s)
-	
-	bool XML_status = false; 
-	char copy_command [1024]; 
-	if( argc > 1 )
-	{
-		XML_status = load_PhysiCell_config_file( argv[1] ); 
-		sprintf( copy_command , "cp %s %s" , argv[1] , PhysiCell_settings.folder.c_str() ); 
+	// usage: project [settings.xml] [-s|--settings settings.xml] [-o|--output folder]
+	// The output folder given with -o replaces the folder of the settings file.
+	std::string settings_file = "./config/PhysiCell_settings.xml"; // default settings file
+	std::string output_folder;
+	bool SettingsFromCommandLine = false;
+	bool OutputFromCommandLine = false;
+
+	for (int i = 1; i < argc; ++i) {
+		bool settings_option = strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--settings") == 0;
+		bool output_option = strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0;
+		if (settings_option || output_option) {
+			if (i + 1 >= argc) {
+				std::cerr << "Error: No " << (settings_option ? "settings file" : "output folder") << " specified after " << argv[i] << std::endl;
+				exit(-1);
+			}
+			if (settings_option) {
+				settings_file = argv[++i];
+				SettingsFromCommandLine = true;
+			}
+			else {
+				output_folder = argv[++i];
+				OutputFromCommandLine = true;
+			}
+		}
+		else if (argv[i][0] != '-' && !SettingsFromCommandLine) {
+			// settings file given without -s
+			settings_file = argv[i];
+			SettingsFromCommandLine = true;
+		}
+		else {
+			std::cerr << "Error: unexpected argument " << argv[i] << std::endl
+			          << "Usage: " << argv[0] << " [settings.xml] [-s|--settings settings.xml] [-o|--output folder]" << std::endl;
+			exit(-1);
+		}
 	}
-	else
+
+	bool XML_status = load_PhysiCell_config_file(settings_file.c_str());
+	if (!XML_status)
 	{
-		XML_status = load_PhysiCell_config_file( "./config/PhysiCell_settings.xml" );
-		sprintf( copy_command , "cp ./config/PhysiCell_settings.xml %s" , PhysiCell_settings.folder.c_str() ); 
+		std::cerr << "Error: Failed to load settings file " << settings_file << std::endl;
+		exit(-1);
 	}
-	if( !XML_status )
-	{ exit(-1); }
-	
-	// copy config file to output directry 
-	system( copy_command ); 
+	if (OutputFromCommandLine)
+	{
+		PhysiCell_settings.folder = output_folder;
+		create_output_directory(output_folder); // with its parent folders
+		std::cout << "output_folder is " << output_folder << std::endl;
+	}
+
+	// copy config file to output directry
+	char copy_command[2048];
+	snprintf(copy_command, sizeof(copy_command), "cp \"%s\" \"%s\"", settings_file.c_str(), PhysiCell_settings.folder.c_str());
+	system( copy_command );
 	
 	// OpenMP setup
 	omp_set_num_threads(PhysiCell_settings.omp_num_threads);
@@ -193,14 +231,13 @@ int main( int argc, char* argv[] )
 				if( PhysiCell_settings.enable_full_saves == true )
 				{	
 					sprintf( filename , "%s/output%08u" , PhysiCell_settings.folder.c_str(),  PhysiCell_globals.full_output_index ); 
-					
 					save_PhysiCell_to_MultiCellDS_v2( filename , microenvironment , PhysiCell_globals.current_time ); 
 				}
 				
 				PhysiCell_globals.full_output_index++; 
 				PhysiCell_globals.next_full_save_time += PhysiCell_settings.full_save_interval;
 			}
-			
+
 			// save SVG plot if it's time
 			if( PhysiCell_globals.current_time > PhysiCell_globals.next_SVG_save_time - 0.5 * diffusion_dt )
 			{
@@ -208,9 +245,8 @@ int main( int argc, char* argv[] )
 				{	
 					sprintf( filename , "%s/snapshot%08u.svg" , PhysiCell_settings.folder.c_str() , PhysiCell_globals.SVG_output_index ); 
 					SVG_plot( filename , microenvironment, 0.0 , PhysiCell_globals.current_time, cell_coloring_function, substrate_coloring_function, cellcount_function );
-					
 					PhysiCell_globals.SVG_output_index++; 
-					PhysiCell_globals.next_SVG_save_time  += PhysiCell_settings.SVG_save_interval;
+					PhysiCell_globals.next_SVG_save_time += PhysiCell_settings.SVG_save_interval;
 				}
 			}
 

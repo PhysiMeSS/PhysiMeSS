@@ -16,13 +16,33 @@ if zstandard is None:
             raise ImportError("pip install zstandard")
 
 libs = {
-    "https://mirror.msys2.org/mingw/mingw64/mingw-w64-x86_64-gcc-libs-13.2.0-3-any.pkg.tar.zst": [
+    "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-gcc-libs-15.2.0-8-any.pkg.tar.zst": [
         "mingw64/bin/libgcc_s_seh-1.dll", "mingw64/bin/libgomp-1.dll"
     ],
-    "https://mirror.msys2.org/mingw/mingw64/mingw-w64-x86_64-libwinpthread-git-11.0.0.r551.g86a5e0f41-1-any.pkg.tar.zst": [
+    "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-libwinpthread-git-12.0.0.r747.g1a99f8514-1-any.pkg.tar.zst": [
         "mingw64/bin/libwinpthread-1.dll"
     ]
 }
+
+# Preferred: copy the libraries of the MSYS2 environment running this script, which are those of
+# the compiler that builds the binary. Downloading fixed package versions breaks when MSYS2
+# removes them from its repository.
+dll_names = [f.split("/")[-1] for files in libs.values() for f in files]
+search_dirs = [os.path.dirname(sys.executable)]
+if os.environ.get("MINGW_PREFIX"):
+    search_dirs.append(os.path.join(os.environ["MINGW_PREFIX"], "bin"))
+local_dlls = {}
+for name in dll_names:
+    for directory in search_dirs:
+        if os.path.isfile(os.path.join(directory, name)):
+            local_dlls[name] = os.path.join(directory, name)
+            break
+if len(local_dlls) == len(dll_names):
+    for name, path in local_dlls.items():
+        print("Copying", path)
+        shutil.copyfile(path, os.path.join(os.getcwd(), name))
+    print('Done.\n')
+    sys.exit(0)
 
 for url, files in libs.items():
 

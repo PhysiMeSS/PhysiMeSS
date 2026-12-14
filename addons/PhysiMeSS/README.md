@@ -6,6 +6,14 @@ PhysiMeSS paper is available on Gigabyte : [https://gigabytejournal.com/articles
 
 DOI: [10.46471/gigabyte.136](https://doi.org/10.46471/gigabyte.136).
 
+## Code organisation
+The geometry of the cell-fibre interaction (nearest point on a fibre, rotation of a fibre about its centre or crosslink point) is in ```PhysiMeSS_geometry.h```. This header does not depend on PhysiCell, and is used in 2D and 3D simulations. Its unit tests are in ```tests/unit/physimess```, and are run with ```make physimess-tests```.
+
+The changes of the model since version 1.0.1 (what changed, why, and the effect on the results) are listed in [MODEL_CHANGES.md](MODEL_CHANGES.md).
+
+## Future work
+The next development of PhysiMeSS concerns the mechanics of the fibre network: crosslinks between fibres are contacts in this version, and are planned to become persistent bonds with a force between the two fibres. See [MODEL_CHANGES.md](MODEL_CHANGES.md) for the current rules and their limits.
+
 ## Dedicated sample project
 PhysiMeSS comes with a dedicated sample project, called **physimess-sample**. To build it, go to the root directory and use : 
 
@@ -67,6 +75,8 @@ vel_contact = 0.1
 cell_velocity_max = 1.0
 ```
 
+A fibre within reach of a cell accelerates it along the fibre, in the direction in which the cell moves, by up to ```vel_adhesion``` (less as the speed of the cell approaches ```cell_velocity_max```, and not at all above it), and reduces by up to ```vel_contact``` (between 0 and 1) the part of its motility which is across the fibre.
+
 * The xml file ```mymodel_pushing.xml``` with csv file  ```snowplough.csv``` simulates a single cell pushing a single free/non-crosslinked fibre out of the way to access an attractant. By turning fibre pushing on (or off) you can control whether the cell can push fibres. Note, since cells can only push non-crosslinked fibres by increasing the ```fibre_length``` in this example and thereby creating crosslinks you can prevent cells from pushing fibres.
 
 Default parameters are:
@@ -76,7 +86,7 @@ fibre_length = 40.0 (microns)
 fibre_pushing = true
 ```
 
-* The xml file ```mymodel_rotating.xml``` with csv file ```snowplough.csv``` simulates a single cell rotating free/non-crosslinked fibres to access an attractant. By turning fibre rotating on (or off) you can control whether the cell can push fibres. Note the parameter ```fibre_sticky``` modulates how much a cell can rotate a fibre. Values less than 1.0 decrease how much the cell rotates the fibre per timestep and values greater than 1.0 increase how much the cell rotates the fibre per timestep.
+* The xml file ```mymodel_rotating.xml``` with csv file ```snowplough.csv``` simulates a single cell rotating free/non-crosslinked fibres to access an attractant. By turning fibre rotating on (or off) you can control whether the cell can push fibres. Note the parameter ```fibre_sticky``` modulates how much a cell can rotate a fibre. A cell rotates a fibre about its centre, or about its crosslink point if it has one, in two ways: by contact (the repulsion between the cell and the fibre, as for pushing) and by traction (a migrating cell drags the fibre with its motility velocity multiplied by ```fibre_sticky```). ```fibre_sticky``` is a property of the cell: it represents its adhesion to fibres, and can differ between cell types. With 1 the cell drags the fibre with the force which would move it at the speed of the cell; with 0 the cell does not adhere and only the contact rotates the fibre. A fibre is harder to rotate about a crosslink far from its centre.
 
 Default parameters are:
 
