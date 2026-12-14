@@ -151,8 +151,8 @@ void save_PhysiCell_to_MultiCellDS_v2( std::string filename_base , Microenvironm
 
 	char filename[1024]; 
 	sprintf( filename , "%s.xml" , filename_base.c_str() ); 
-	
 	BioFVM::biofvm_doc.save_file( filename );
+
 	return; 
 }
 
@@ -220,9 +220,10 @@ void add_PhysiCell_cells_to_open_xml_pugi_v2( pugi::xml_document& xml_dom, std::
 	static std::vector<int> cell_type_indices; 
 	static std::vector<int> cell_type_IDs; 
 
-	static std::vector<std::string> custom_data_variables_names; // storing the names of custom data in the order they appear in the matfile
+	// custom data saved (see below), in the order of the labels
+	static std::vector<std::string> custom_data_variables_names; 
 	static std::vector<std::string> custom_data_vector_names; 
-	static std::vector<int> custom_data_vector_sizes;
+	static std::vector<int> custom_data_vector_sizes; 
 
 	if( cell_types_legend_done == false )
 	{
@@ -243,6 +244,7 @@ void add_PhysiCell_cells_to_open_xml_pugi_v2( pugi::xml_document& xml_dom, std::
 
 		cell_types_legend_done = true; 
 	}
+
 	// set up the labels 
 	if( legend_done == false )
 	{
@@ -588,48 +590,66 @@ void add_PhysiCell_cells_to_open_xml_pugi_v2( pugi::xml_document& xml_dom, std::
 		// double damage_repair_rate; 
 		add_variable_to_labels( data_names,data_units,data_start_indices,data_sizes, 
 			"damage_repair_rate" , "1/min" , 1 ); 
-			
-		
-// custom 
 
-// 04/025 Modified: before didn't account different cell def having different custom data
-		for( int j=0; j < cell_definitions_by_index.size() ; j++ )
+// custom
+		// Cell definitions can have different custom variables (PhysiMeSS: fibres and cells), and
+		// custom variables can also be added to cells directly. The saved variables are the union, in
+		// the order in which they are first found in the cell definitions, then in the cells present at
+		// the first save. A cell without a variable saves 0 for it. All the scalar variables are saved
+		// before all the vector variables, in the labels as in the data. A vector variable has the
+		// largest size found; shorter vectors are padded with 0.
 		{
-			Cell_Definition* pCD = cell_definitions_by_index[j]; 
-			for( int i=0 ; i < pCD->custom_data.variables.size(); i++ )
-			{	
-				name = pCD->custom_data.variables[i].name; 
-				units = pCD->custom_data.variables[i].units; 
-				if (std::find(custom_data_variables_names.begin(), custom_data_variables_names.end(), name) == custom_data_variables_names.end())
-				{
-					custom_data_variables_names.push_back(name);
-					add_variable_to_labels( data_names,data_units,data_start_indices,data_sizes, 
-						name,units,1 ); 
-				}
-			}
-		
-		// custom vector variables 
-		
-			for( int i=0 ; i < pCD->custom_data.vector_variables.size(); i++ )
+			std::vector<std::string> scalar_units;
+			std::vector<std::string> vector_units;
+			auto collect = [&]( const Custom_Cell_Data& custom_data )
 			{
-				name = pCD->custom_data.vector_variables[i].name; 
-				units = pCD->custom_data.vector_variables[i].units; 
-				size = pCD->custom_data.vector_variables[i].value.size(); 
-				if (std::find(custom_data_vector_names.begin(), custom_data_vector_names.end(), name) == custom_data_vector_names.end())
+				for( int i=0 ; i < custom_data.variables.size(); i++ )
 				{
-					custom_data_vector_names.push_back(name);
-					custom_data_vector_sizes.push_back(size);
-					add_variable_to_labels( data_names,data_units,data_start_indices,data_sizes, 
-						name,units,size ); 
+					const std::string& variable_name = custom_data.variables[i].name;
+					if( std::find( custom_data_variables_names.begin(), custom_data_variables_names.end(), variable_name ) == custom_data_variables_names.end() )
+					{
+						custom_data_variables_names.push_back( variable_name );
+						scalar_units.push_back( custom_data.variables[i].units );
+					}
 				}
+				for( int i=0 ; i < custom_data.vector_variables.size(); i++ )
+				{
+					const std::string& variable_name = custom_data.vector_variables[i].name;
+					int variable_size = custom_data.vector_variables[i].value.size();
+					auto it = std::find( custom_data_vector_names.begin(), custom_data_vector_names.end(), variable_name );
+					if( it == custom_data_vector_names.end() )
+					{
+						custom_data_vector_names.push_back( variable_name );
+						custom_data_vector_sizes.push_back( variable_size );
+						vector_units.push_back( custom_data.vector_variables[i].units );
+					}
+					else
+					{
+						int k = it - custom_data_vector_names.begin();
+						custom_data_vector_sizes[k] = std::max( custom_data_vector_sizes[k] , variable_size );
+					}
+				}
+			};
+			for( int j=0; j < cell_definitions_by_index.size() ; j++ )
+			{ collect( cell_definitions_by_index[j]->custom_data ); }
+			for( int j=0; j < (*all_cells).size() ; j++ )
+			{ collect( (*all_cells)[j]->custom_data ); }
+
+			for( int i=0 ; i < custom_data_variables_names.size(); i++ )
+			{
+				add_variable_to_labels( data_names,data_units,data_start_indices,data_sizes,
+					custom_data_variables_names[i], scalar_units[i], 1 );
+			}
+			for( int i=0 ; i < custom_data_vector_names.size(); i++ )
+			{
+				add_variable_to_labels( data_names,data_units,data_start_indices,data_sizes,
+					custom_data_vector_names[i], vector_units[i], custom_data_vector_sizes[i] );
 			}
 		}
-		
 
-	cell_data_size = total_data_size( data_sizes ); 
-	legend_done = true; 
+		cell_data_size = total_data_size( data_sizes ); 
+		legend_done = true; 
 	}
-
 
 	// get ready for XML navigation 
 	// pugi::xml_document& xml_dom = BioFVM::biofvm_doc; 
@@ -1015,51 +1035,31 @@ void add_PhysiCell_cells_to_open_xml_pugi_v2( pugi::xml_document& xml_dom, std::
  		// name = "damage_repair_rate"; 
 		std::fwrite( &( pCell->phenotype.cell_integrity.damage_repair_rate ) , sizeof(double) , 1 , fp ); 
 
-// custom 
-
- 		for (std::string name : custom_data_variables_names) 
-		{ 
-   			auto it = std::find_if(
-        	pCell->custom_data.variables.begin(),
-        	pCell->custom_data.variables.end(),
-        	[&name](const PhysiCell::Variable& var) { return var.name == name; });
-     
-    		if (it != pCell->custom_data.variables.end()) 
-    		{
-				std::fwrite(&(it->value), sizeof(double), 1, fp); 
-    		}
-    		else
-    		{
-				double zero = 0.0;
-				std::fwrite(&zero, sizeof(double), 1, fp);
-    		}
-		}
-
-		// custom vector variables 
-		for (int j = 0; j < custom_data_vector_names.size(); j++)
+// custom
+		// in the order of the labels (see above): a variable the cell does not have is saved as 0,
+		// a vector is padded with 0 (or cut) to the saved size
+		for( int j=0; j < custom_data_variables_names.size(); j++ )
 		{
-			std::string name = custom_data_vector_names[j];
-			auto it = std::find_if(
-				pCell->custom_data.vector_variables.begin(),
-				pCell->custom_data.vector_variables.end(),
-				[&name](const PhysiCell::Vector_Variable& var) { return var.name == name; });
-
-			if (it != pCell->custom_data.vector_variables.end())
+			int n = pCell->custom_data.find_variable_index( custom_data_variables_names[j] );
+			double value = ( n >= 0 ) ? pCell->custom_data.variables[n].value : 0.0;
+			std::fwrite( &value , sizeof(double) , 1 , fp );
+		}
+		for( int j=0; j < custom_data_vector_names.size(); j++ )
+		{
+			std::vector<double> values( custom_data_vector_sizes[j], 0.0 );
+			int n = pCell->custom_data.find_vector_variable_index( custom_data_vector_names[j] );
+			if( n >= 0 )
 			{
-				size_t size_temp = it->value.size();
-				std::fwrite(it->value.data(), sizeof(double), size_temp, fp);
+				const std::vector<double>& cell_values = pCell->custom_data.vector_variables[n].value;
+				for( int k=0; k < values.size() && k < cell_values.size(); k++ )
+				{ values[k] = cell_values[k]; }
 			}
-			else
-			{
-				std::vector<double> zero_vector(custom_data_vector_sizes[j], 0.0);
-				std::fwrite(zero_vector.data(), sizeof(double), custom_data_vector_sizes[j], fp);
-				
-			}
+			std::fwrite( values.data() , sizeof(double) , values.size() , fp );
 		}
 	}
-	
+
 	fclose( fp ); 
-	
+
 #ifdef ADDON_PHYSIBOSS
 
 	// PhysiBoSS Intracellular Data
