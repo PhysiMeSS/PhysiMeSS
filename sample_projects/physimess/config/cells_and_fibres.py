@@ -99,8 +99,13 @@ def show_cells_and_fibres(source, view):
         segments.ScaleFactor = 1.0
         segments.GlyphMode = "All Points"
         cylinders = Tube(Input=segments, registrationName="cylinders")
-        radius = array_range(source, "fibre_radius")
-        cylinders.Radius = radius[1] if radius is not None and radius[1] > 0 else 2.0
+        if array_range(source, "fibre_radius") is not None:
+            # each fibre with its own radius (the glyphs carry the data of their fibre)
+            cylinders.Scalars = ["POINTS", "fibre_radius"]
+            cylinders.VaryRadius = "By Absolute Scalar"
+            cylinders.Radius = 0.0
+        else:
+            cylinders.Radius = 2.0
         cylinders.NumberofSides = FIBRE_SIDES
         cylinders.Capping = 1
         colour_by_type(Show(cylinders, view), view)

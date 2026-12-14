@@ -219,6 +219,16 @@ def mat_to_vtu(mat_file, xml_file, output_file):
         print(f"Error processing file {os.path.basename(mat_file)}: {str(e)}")
         return False
 
+def simulation_time(xml_file):
+    """Simulation time of a saved state, from <current_time> in its xml file (None if absent)"""
+    try:
+        node = ET.parse(xml_file).getroot().find(".//current_time")
+        return float(node.text) if node is not None and node.text else None
+    except Exception as e:
+        print(f"Warning: could not read the simulation time in {xml_file}: {str(e)}")
+        return None
+
+
 def create_pvd(output_dir, clean=False, file_prefix="timestep"):
     """Create a ParaView Data (PVD) file indexing all timesteps"""
     # Clean existing output if requested
@@ -274,7 +284,12 @@ def create_pvd(output_dir, clean=False, file_prefix="timestep"):
         if mat_to_vtu(mat_file, xml_file, vtu_file):
             # Use just the basename in the PVD file
             vtu_basename = os.path.basename(vtu_file)
-            pvd_content.append(f'    <DataSet timestep="{timestep}" group="" part="0" file="{vtu_basename}"/>')
+            # time in the simulation time units (the file number is only the index of the save)
+            time = simulation_time(xml_file)
+            if time is None:
+                print(f"Warning: no simulation time in {xml_file}, using the save index {timestep}")
+                time = timestep
+            pvd_content.append(f'    <DataSet timestep="{time:g}" group="" part="0" file="{vtu_basename}"/>')
             successful_conversions += 1
             vtu_files.append(vtu_file)
     
