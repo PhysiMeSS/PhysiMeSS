@@ -354,9 +354,12 @@ void PhysiMeSS_Fibre::register_fibre_voxels() {
 
 void PhysiMeSS_Fibre::deregister_fibre_voxels() 
 {
-    int centre_voxel = this->get_container()->underlying_mesh.nearest_voxel_index(this->position);
+    // keep the fibre in the voxel where the cell container has it: a rotation about a crosslink can
+    // move the centre of the fibre to another voxel, and PhysiCell moves the fibre there itself
+    // when it updates its position (a copy kept in the voxel of the new centre would be a duplicate)
+    int container_voxel = this->get_current_mechanics_voxel_index();
     for (int voxel: physimess_voxels) {
-        if (voxel != centre_voxel) {
+        if (voxel != container_voxel) {
             this->get_container()->remove_agent_from_voxel(this, voxel);
         }
     }

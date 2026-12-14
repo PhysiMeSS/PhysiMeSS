@@ -247,7 +247,25 @@ crosslinks are first computed at the first mechanics step.
 - A fibre of zero length (the length is drawn from a normal distribution) no longer gives NaN
   for the nearest point: it is treated as a point.
 - Fibres overlapping cells at initialisation are collected first and deleted afterwards (they
-  were deleted while iterating over the agents).
+  were deleted while iterating over the agents). All the fibres are tested: a long fibre whose
+  centre is far from a cell can still overlap it.
+- A fibre with one crosslink whose centre moves to another mechanics voxel when it rotates
+  (2.6) is kept once in the cell container. It was kept twice in the voxel of its new centre,
+  so that the cells near it interacted with it twice.
+- Creating fibres up to a relative volume stops with an error when the volume of a fibre is
+  zero (it created fibres until the memory was exhausted).
+
+## 8. Saved data
+
+- Cell definitions can have different custom variables (fibres and cells, for example). The
+  saved custom data are the union of the variables of the cell definitions and of the cells
+  present at the first save; a cell without a variable saves 0 for it, and a custom vector is
+  padded with 0 to the largest size found. In version 1.0.1 the custom data of the first agent
+  was used for every agent. In the intermediate 3D code the labels of the scalar and vector
+  variables could be in a different order from the data, and variables added to the cells
+  directly (not to their definition) were not saved.
+- `paraview_viewer.py` gives ParaView the simulation time of each saved state (it gave the index
+  of the save).
 
 ## Known limitations
 
