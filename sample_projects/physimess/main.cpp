@@ -75,7 +75,6 @@
 #include <iostream>
 #include <string>
 #include <cstring> // for strcmp
-#include <sys/stat.h> // for mkdir
 
 #include "./core/PhysiCell.h"
 #include "./modules/PhysiCell_standard_modules.h" 
@@ -90,82 +89,59 @@ using namespace PhysiCell;
 int main( int argc, char* argv[] )
 {
 	// load and parse settings file(s)
-	bool XML_status = false;
-	std::string settings_file;
-	std::string output_folder = "./output"; // Default output folder
-	bool OutputFromCommandLine = false;
+	// usage: project [settings.xml] [-s|--settings settings.xml] [-o|--output folder]
+	// The output folder given with -o replaces the folder of the settings file.
+	std::string settings_file = "./config/PhysiCell_settings.xml"; // default settings file
+	std::string output_folder;
 	bool SettingsFromCommandLine = false;
-	char copy_command[1024];
+	bool OutputFromCommandLine = false;
 
-	// First pass: check for output folder option
 	for (int i = 1; i < argc; ++i) {
-		if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) {
-			// The next argument is the output folder
-			if (i + 1 < argc) {
-				output_folder = argv[i + 1];
-				OutputFromCommandLine = true;
-				std::cout << "output_folder is " << output_folder << std::endl;
-#if defined(_WIN32)
-				mkdir(output_folder.c_str());
-#else
-				mkdir(output_folder.c_str(), 0777);
-#endif
-				i++; // Skip the next argument
-			} else {
-				std::cerr << "Error: No output folder specified after " << argv[i] << std::endl;
+		bool settings_option = strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--settings") == 0;
+		bool output_option = strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0;
+		if (settings_option || output_option) {
+			if (i + 1 >= argc) {
+				std::cerr << "Error: No " << (settings_option ? "settings file" : "output folder") << " specified after " << argv[i] << std::endl;
 				exit(-1);
+			}
+			if (settings_option) {
+				settings_file = argv[++i];
+				SettingsFromCommandLine = true;
+			}
+			else {
+				output_folder = argv[++i];
+				OutputFromCommandLine = true;
 			}
 		}
-	}
-
-	// Second pass: check for settings file option or standalone argument
-	for (int i = 1; i < argc; ++i) {
-		if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--settings") == 0) {
-			// The next argument is the settings file
-			if (i + 1 < argc) {
-				settings_file = argv[i + 1];
-				SettingsFromCommandLine = true;
-				XML_status = load_PhysiCell_config_file(settings_file.c_str());
-
-				// Only overwrite output folder if explicitly set via command line
-				if (OutputFromCommandLine) {
-					PhysiCell::PhysiCell_settings.folder = output_folder;
-				}
-				
-				sprintf(copy_command, "cp %s %s", settings_file.c_str(), PhysiCell_settings.folder.c_str());
-				i++; // Skip the next argument
-			} else {
-				std::cerr << "Error: No settings file specified after " << argv[i] << std::endl;
-				exit(-1);
-			}
-		} 
-		// Handle case where argument isn't an option flag and we haven't found a settings file yet
 		else if (argv[i][0] != '-' && !SettingsFromCommandLine) {
+			// settings file given without -s
 			settings_file = argv[i];
 			SettingsFromCommandLine = true;
-			XML_status = load_PhysiCell_config_file(settings_file.c_str());
-			
-			// Don't overwrite output folder in this case
-			sprintf(copy_command, "cp %s %s", settings_file.c_str(), PhysiCell_settings.folder.c_str());
+		}
+		else {
+			std::cerr << "Error: unexpected argument " << argv[i] << std::endl
+			          << "Usage: " << argv[0] << " [settings.xml] [-s|--settings settings.xml] [-o|--output folder]" << std::endl;
+			exit(-1);
 		}
 	}
 
-    // If no settings file was specified, use the default
-    if (settings_file.empty())
-    {
-        settings_file = "./config/PhysiCell_settings.xml";
-        XML_status = load_PhysiCell_config_file(settings_file.c_str());
-        sprintf(copy_command, "cp %s %s", settings_file.c_str(), PhysiCell_settings.folder.c_str());
-    }
+	bool XML_status = load_PhysiCell_config_file(settings_file.c_str());
+	if (!XML_status)
+	{
+		std::cerr << "Error: Failed to load settings file " << settings_file << std::endl;
+		exit(-1);
+	}
+	if (OutputFromCommandLine)
+	{
+		PhysiCell_settings.folder = output_folder;
+		create_output_directory(output_folder); // with its parent folders
+		std::cout << "output_folder is " << output_folder << std::endl;
+	}
 
-    if (!XML_status)
-    {
-        std::cerr << "Error: Failed to load settings file." << std::endl;
-        exit(-1);
-    }
-	
-	// copy config file to output directry 
-	system( copy_command ); 
+	// copy config file to output directry
+	char copy_command[2048];
+	snprintf(copy_command, sizeof(copy_command), "cp \"%s\" \"%s\"", settings_file.c_str(), PhysiCell_settings.folder.c_str());
+	system( copy_command );
 	
 	// OpenMP setup
 	omp_set_num_threads(PhysiCell_settings.omp_num_threads);
